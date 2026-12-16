@@ -65,8 +65,16 @@ jobs:
           echo "SSH_AUTH_SOCK=$SSH_AUTH_SOCK" >> "$GITHUB_ENV"
           echo "SSH_AGENT_PID=$SSH_AGENT_PID" >> "$GITHUB_ENV"
 
-      - name: Fetch Evaluation Summary source (access-om3-configs Experiments.md)
-        run: curl -fsSL -o Experiments.md https://raw.githubusercontent.com/ACCESS-NRI/access-om3-configs/main/documentation/docs/pages/Experiments.md
+      - name: Fetch Evaluation Summary source (access-om3-configs Experiments.md and experiments.yaml)
+        run: |
+          # the Experiments page of access-om3-configs (a template filled from experiments.yaml, with its filter script and styles),
+          # which the Evaluation Summary, the OM3 Monitor's filters and the Config Diff page are built from. CONFIGS_REF picks another
+          # branch or pull request (e.g. refs/pull/1923/head). Only Experiments.md is required, so older versions of the page still build.
+          C=https://raw.githubusercontent.com/ACCESS-NRI/access-om3-configs/${CONFIGS_REF:-main}/documentation/docs
+          curl -fsSL -o Experiments.md "$C/pages/Experiments.md"
+          for f in pages/experiments.yaml js/experiments-table.js css/experiments.css; do
+            curl -fsSL -o "${f#*/}" "$C/$f" || { echo "no $f in access-om3-configs (${CONFIGS_REF:-main})"; rm -f "${f#*/}"; }
+          done
 
       - name: Submit notebooks for experiments with new output
         id: submit
@@ -85,7 +93,7 @@ jobs:
               print(f"{k.upper()}=" + ("(" + " ".join(map(shlex.quote, v)) + ")" if isinstance(v, list) else shlex.quote(str(v))))' > config.sh
           ssh "$GADI" mkdir -p "$WORK"
           rsync -r gadi config.sh "$GADI:$WORK/"
-          ssh "$GADI" bash "$WORK/gadi/submit.sh" "$WORK" "$(sha256sum Experiments.md | cut -c1-16)-$GITHUB_SHA-$(git ls-remote --heads https://github.com/ACCESS-Community-Hub/access-om3-experiments | sha256sum | cut -c1-12)" "$FORCE" submit | tee -a "$GITHUB_OUTPUT"
+          ssh "$GADI" bash "$WORK/gadi/submit.sh" "$WORK" "$(cat Experiments.md experiments.yaml experiments-table.js experiments.css 2>/dev/null | sha256sum | cut -c1-16)-$GITHUB_SHA-$(git ls-remote --heads https://github.com/ACCESS-Community-Hub/access-om3-experiments | sha256sum | cut -c1-12)" "$FORCE" submit | tee -a "$GITHUB_OUTPUT"
 
       - name: Wait for the PBS jobs
         if: steps.submit.outputs.jobids != ''
@@ -107,7 +115,7 @@ jobs:
 
       - name: Refresh run status after the jobs
         id: refresh
-        run: ssh "$GADI" bash "$WORK/gadi/submit.sh" "$WORK" "$(sha256sum Experiments.md | cut -c1-16)-$GITHUB_SHA-$(git ls-remote --heads https://github.com/ACCESS-Community-Hub/access-om3-experiments | sha256sum | cut -c1-12)" false collect | tee -a "$GITHUB_OUTPUT"
+        run: ssh "$GADI" bash "$WORK/gadi/submit.sh" "$WORK" "$(cat Experiments.md experiments.yaml experiments-table.js experiments.css 2>/dev/null | sha256sum | cut -c1-16)-$GITHUB_SHA-$(git ls-remote --heads https://github.com/ACCESS-Community-Hub/access-om3-experiments | sha256sum | cut -c1-12)" false collect | tee -a "$GITHUB_OUTPUT"
 
       - name: Collect outputs and build site
         if: steps.refresh.outputs.rebuild == 'true'

@@ -1,4 +1,5 @@
-"""Assemble build/ (docs tree + nav) from Gadi outputs in content/, theme/, pages/ and Experiments.md."""
+"""Assemble build/ (docs tree + nav) from Gadi outputs in content/, theme/, pages/ and Experiments.md (with experiments.yaml
+beside it, as fetched from access-om3-configs)."""
 import os
 import re
 import shutil
@@ -17,6 +18,7 @@ import json
 
 from urllib.parse import quote, urlencode
 
+import jinja2
 import markdown
 import yaml
 
@@ -1066,6 +1068,42 @@ def settings_fragment(exp: dict) -> str:
                                          "tables", "md_in_html", "attr_list"]).convert(md)
 
 
+def experiments_md(summary_md: str) -> str:
+    """access-om3-configs' Experiments.md, rendered as its mkdocs-macros plugin does: the page is a Jinja template whose
+    tables are filled from experiments.yaml (fetched next to it). A page without a template (no experiments.yaml) is kept as it is."""
+    text, data = Path(summary_md).read_text(), Path(summary_md).with_name("experiments.yaml")
+    try:
+        return jinja2.Template(text).render(experiments=yaml.safe_load(data.read_text()) if data.exists() else [])
+    except Exception as err:  # e.g. the page now uses something only mkdocs-macros has: send readers to the page itself
+        print(f"::error::could not render access-om3-configs' Experiments.md: {err!r}")
+        return (f"\n# ACCESS-OM3 Experiments\n\n⚠️ This copy of the Experiments table could not be built. "
+                f"See the [Experiments]({CONFIGS_SITE}Experiments/) page of the access-om3-configs documentation.\n")
+
+
+def filter_tags(e: str, known: dict) -> tuple:
+    """(nominal resolution, forcing, components) of a run for the Experiments filter bar, written as experiments.yaml writes them:
+    from its entry there if it has one, else read from its name (e.g. MC_25km_jra_iaf+wombatlite-... -> 25 km, JRA-IAF,
+    MOM6 + CICE + WOMBATLite; MCW adds WW3). Blank where the name doesn't say."""
+    x = known.get(e) or {}
+    if x.get("nominal_resolution") and x.get("forcing") and isinstance(x.get("components"), list):
+        return x["nominal_resolution"], x["forcing"], " + ".join(x["components"])
+    s = e.lower()
+    res, forcing, mc = re.search(r"(\d+)km", s), re.search(r"(jra|era)5?_(iaf|ryf)", s), re.search(r"(?:^|[^a-z])mc(w?)[_-]", s)
+    comps = (["MOM6", "CICE"] + (["WW3"] if mc[1] else []) if mc else []) + (["WOMBATLite"] if "wombat" in s else [])
+    return (f"{int(res[1])} km" if res else "", f"{forcing[1].upper()}-{forcing[2].upper()}" if forcing else "", " + ".join(comps))
+
+
+def filter_bar(tags: list) -> str:
+    """The filter bar of access-om3-configs' Experiments page (driven by its js/experiments-table.js), offering what the runs have."""
+    def select(name, values):
+        return (f'<label>{name} <select autocomplete="off" data-filter="{name}"><option value="">Any</option>'
+                + "".join(f"<option>{escape(v)}</option>" for v in values if v) + "</select></label>")
+    res, forcing, comps = (sorted(set(t[i] for t in tags)) for i in range(3))
+    return ('<div class="exp-filter">\n<label>Search <input type="search" autocomplete="off" data-filter="search" '
+            'placeholder="name, description..."></label>\n' + select("Components", comps) + "\n"
+            + select("Resolution", sorted(res, key=lambda r: int(r.split()[0]) if r else 0)) + "\n" + select("Forcing", forcing) + "\n</div>\n")
+
+
 def write_config_diff_data(summary_md: str, out: Path) -> None:
     """For the Config Diff page: index.json, and per experiment <slug>.json (its parameters) and <slug>.html (its
     settings history). If the data can't be read, the page is left with an empty list and the site still builds."""
@@ -1073,7 +1111,7 @@ def write_config_diff_data(summary_md: str, out: Path) -> None:
     index = []
     try:
         with tempfile.TemporaryDirectory() as work:
-            for x in config_diff_data.collect(Path(summary_md).read_text(), Path(work)):
+            for x in config_diff_data.collect(experiments_md(summary_md), Path(work)):
                 (out / f"{x['slug']}.json").write_text(json.dumps(x["params"], separators=(",", ":")))
                 (out / f"{x['slug']}.html").write_text(settings_fragment(x))
                 index.append({"slug": x["slug"], "label": x["branch"], "group": x["group"], "sha": x["sha"]})
@@ -1306,7 +1344,7 @@ def _snapshot(path: Path) -> dict:
         return {}
 
 
-def experiment_pages(e: str, entry, notebooks: list, docs: Path) -> tuple:
+def experiment_pages(e: str, entry, notebooks: list, docs: Path, known: dict) -> tuple:
     """Write one experiment's notebook, failure and status pages; return (its menu entry, its table row)."""
     src, pages, ok = CONTENT / e, [], []
     errors, log = src / "mkmd" / "mkfigs_errors.log", src / "mkmd" / "mkfigs_run.log"
@@ -1381,7 +1419,8 @@ def experiment_pages(e: str, entry, notebooks: list, docs: Path) -> tuple:
     total = f"{cost['total_ksu']:,.0f}" if cost else "–"
     per_year = f"{cost['ksu_per_year']:,.1f}" if cost else "–"
     return ({e: [f"live/{e}/index.md", *pages]},
-            f"| [{e}]({e}/index.md) | {described} | {reached} | {total} | {per_year} | {ran} | {shown or '–'} | {broke or '–'} |",
+            f"| [{e}]({e}/index.md) | {described} | {reached} | {total} | {per_year} | {ran} | {shown or '–'} | {broke or '–'} | "
+            + " | ".join(filter_tags(e, known)) + " |",
             latest)
 
 
@@ -1448,6 +1487,10 @@ def main(summary_md: str) -> None:
     (docs / "js").mkdir(exist_ok=True)
     shutil.copy2(ROOT / "pages" / "config_diff.js", docs / "js")
     shutil.copy2(ROOT / "pages" / "config-diff.md", docs)
+    # Filter bar and sorting for the Experiments tables (Evaluation Summary and OM3 Monitor): access-om3-configs' own files
+    for name, sub in (("experiments-table.js", "js"), ("experiments.css", "css")):
+        if (Path(summary_md).with_name(name)).exists():
+            shutil.copy2(Path(summary_md).with_name(name), docs / sub)
     write_config_diff_data(summary_md, docs / "assets" / "config_diff")
 
     contributing = (ROOT / "pages" / "contributing.md").read_text()
@@ -1456,7 +1499,7 @@ def main(summary_md: str) -> None:
     (docs / "index.md").write_text(home.replace("{repo}", REPO).replace("{notebooks}", ", ".join(cfg["notebooks"])))
     # Evaluation Summary: access-om3-configs' Experiments.md, with site-relative links sent back there,
     # and a note under its heading on how to use it.
-    summary = Path(summary_md).read_text().replace("](/", f"]({CONFIGS_SITE}")
+    summary = ("\n" + experiments_md(summary_md)).replace("](/", f"]({CONFIGS_SITE}")
     (docs / "evaluation-summary.md").write_text(summary.replace("\n# ACCESS-OM3 Experiments\n", (
         "\n# ACCESS-OM3 Experiments\n\n!!! tip \"Finding an experiment's evaluation\"\n"
         "    Each row is one experiment. Click **Evaluation** in its row to open the fixed, versioned "
@@ -1464,6 +1507,11 @@ def main(summary_md: str) -> None:
         f"[Experiments]({CONFIGS_SITE}Experiments/) page of the access-om3-configs documentation.\n"), 1))
 
     live_nav, rows = ["live/index.md"], []
+    yml = Path(summary_md).with_name("experiments.yaml")
+    try:  # for filter_tags; if experiments.yaml changes shape, runs are tagged from their names instead
+        known = {x["experiment"]: x for x in yaml.safe_load(yml.read_text()) if isinstance(x, dict) and "experiment" in x}
+    except Exception:
+        known = {}
     listed = []  # (latest payu record time, menu entry, table row) per experiment
     for entry in cfg["experiments"]:
         path = entry["archive"] if isinstance(entry, dict) else entry
@@ -1473,7 +1521,7 @@ def main(summary_md: str) -> None:
             listed.append((-1, None, f"| `{path}` | | ⚠️ not monitored: list the folder this `archive` link points to | | | | |"))
             continue
         try:
-            nav, row, latest = experiment_pages(e, entry, notebooks, docs)
+            nav, row, latest = experiment_pages(e, entry, notebooks, docs, known)
         except Exception as err:  # one bad experiment must not take the whole site down
             print(f"::error::{e}: its pages could not be built: {err!r}")
             traceback.print_exc()
@@ -1512,10 +1560,11 @@ def main(summary_md: str) -> None:
         "Please report anything wrong or unclear: see [Contributing and feedback](../contributing.md).\n\n"
         "Cost figures include only successful runs with both PBS logs and archived outputs. Failed runs and runs with "
         "missing records are excluded.\n\n"
+        + filter_bar([filter_tags(n, known) for n in names if n != "archive"]) + '\n<div class="exp-table" markdown>\n\n'
         "| Experiment | Description | Latest submission (model date reached)<br>last payu record ▾ | Successful-run cost (kSU) "
         "| kSU/year | Notebooks last run | Notebooks shown "
-        "| Failed |\n|---|---|---|---|---|---|---|---|\n"
-        + "\n".join(rows) + "\n" + plot + "\n" + help_text)
+        "| Failed | Resolution | Forcing | Components |\n|---|---|---|---|---|---|---|---|---|---|---|\n"
+        + "\n".join(rows) + "\n\n</div>\n" + plot + "\n" + help_text)
 
     if os.environ.get("GITHUB_STEP_SUMMARY"):  # shown at the top of the workflow run's page
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:

@@ -77,6 +77,11 @@ extra_css:
   - css/custom.css
   - css/wide.css   # from pages/wide.css
   - css/config_diff.css   # from pages/
+  - https://cdn.datatables.net/2.3.4/css/dataTables.dataTables.min.css   # Experiments tables, as in access-om3-configs
+  - css/experiments.css   # from access-om3-configs (fetched by build_preview.sh / live.yml)
 
 extra_javascript:
   - js/config_diff.js   # from pages/
+  - https://code.jquery.com/jquery-3.7.1.min.js   # required by DataTables
+  - https://cdn.datatables.net/2.3.4/js/dataTables.min.js
+  - js/experiments-table.js   # from access-om3-configs: filter bar and sorting of the Experiments tables
