@@ -1150,13 +1150,13 @@ def add_options(bar: str, cols: list, tags: list) -> str:
     return bar
 
 
-def drop_tick_filters(bar: str, cols: list) -> tuple:
-    """The filter bar and its columns without the tick-box filters (e.g. Type): those classify only the runs on the
-    Experiments page, so on the OM3 Monitor they would hide every run that isn't there. Show deleted is kept."""
-    for col in set(re.findall(r'<input[^>]*type="checkbox"[^>]*data-filter="([^"]+)"', bar)):
-        name = re.escape(col)
-        bar = re.sub(r'<span[^>]*>(?:(?!</span>).)*data-filter="' + name + r'"(?:(?!</span>).)*</span>\n?', "", bar, flags=re.S)
-        bar = re.sub(r'<label>\s*<input[^>]*type="checkbox"[^>]*data-filter="' + name + r'"[^>]*>[^<]*</label>\n?', "", bar)
+def drop_tick_boxes(bar: str, cols: list) -> tuple:
+    """The filter bar and its columns without its tick boxes (Type, Show deleted): those describe the runs on the
+    Experiments page (their type, whether their output was deleted), not the runs the OM3 Monitor follows."""
+    for col in set(re.findall(r'<input[^>]*type="checkbox"[^>]*data-(?:filter|show)="([^"]+)"', bar)):
+        attr = r'data-(?:filter|show)="' + re.escape(col) + '"'
+        bar = re.sub(r'<span[^>]*>(?:(?!</span>).)*' + attr + r'(?:(?!</span>).)*</span>\n?', "", bar, flags=re.S)
+        bar = re.sub(r'<label>\s*<input[^>]*type="checkbox"[^>]*' + attr + r'[^>]*>[^<]*</label>\n?', "", bar)
         cols = [c for c in cols if c != col]
     return bar, cols
 
@@ -1595,7 +1595,7 @@ def main(summary_md: str) -> None:
         # access-om3-configs has no filter script (its page from before ACCESS-NRI/access-om3-configs#1923): a filter bar
         # would do nothing and its columns would show, so the OM3 Monitor has neither
         bar, cols = "", []
-    bar, cols = drop_tick_filters(bar, cols)
+    bar, cols = drop_tick_boxes(bar, cols)
 
     def tags(e: str) -> list:
         if e in page_values:
