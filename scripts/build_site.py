@@ -1104,6 +1104,39 @@ def filter_bar(tags: list) -> str:
             + select("Resolution", sorted(res, key=lambda r: int(r.split()[0]) if r else 0)) + "\n" + select("Forcing", forcing) + "\n</div>\n")
 
 
+def page_filters(summary: str) -> tuple:
+    """From the rendered Experiments page: its filter bar (HTML), the columns its controls filter (data-filter, data-show)
+    and, for each experiment in its table, those columns' values; so the OM3 Monitor offers the same filters, whatever
+    they are. ("", [], {}) if the page has no filter bar."""
+    bar = re.search(r'<div class="exp-filter">.*?</div>', summary, re.S)
+    if not bar:
+        return "", [], {}
+    cols = [c for c in dict.fromkeys(re.findall(r'data-(?:filter|show)="([^"]+)"', bar[0])) if c != "search"]
+    values, lines = {}, summary.splitlines()
+    for i, line in enumerate(lines):
+        if not line.startswith("| Experiment |"):
+            continue
+        heads = [h.strip() for h in line.strip()[1:-1].split("|")]
+        for row in lines[i + 2:]:
+            if not row.startswith("|"):
+                break
+            cells = [c.strip() for c in row.strip()[1:-1].split("|")]
+            name = re.search(r"\[([^\]]+)\]", cells[0])
+            if name and len(cells) == len(heads):  # a row with a "|" in its text is skipped
+                values[name[1]] = {h: cells[heads.index(h)] for h in cols if h in heads}
+    return bar[0], cols, values
+
+
+def add_options(bar: str, cols: list, tags: list) -> str:
+    """The filter bar, with each dropdown also offering the values the OM3 Monitor's runs have that the page's don't."""
+    for i, col in enumerate(cols):
+        m = re.search(r'<select[^>]*data-filter="' + re.escape(col) + r'"[^>]*>(.*?)</select>', bar, re.S)
+        if m:
+            extra = sorted({t[i] for t in tags if t[i]} - set(re.findall(r"<option>([^<]*)</option>", m[1])))
+            bar = bar[:m.end(1)] + "".join(f"<option>{escape(v)}</option>" for v in extra) + bar[m.end(1):]
+    return bar
+
+
 def write_config_diff_data(summary_md: str, out: Path) -> None:
     """For the Config Diff page: index.json, and per experiment <slug>.json (its parameters) and <slug>.html (its
     settings history). If the data can't be read, the page is left with an empty list and the site still builds."""
@@ -1118,6 +1151,22 @@ def write_config_diff_data(summary_md: str, out: Path) -> None:
     except Exception as err:
         print(f"::error::the Config Diff page has no data: {err!r}")
         traceback.print_exc()
+    # Group the experiments by their type in experiments.yaml (Release, Dev, Sensitivity, in that order), and mark those
+    # whose output has been deleted; an experiment that isn't there keeps the heading it is listed under.
+    order = ["Release", "Dev", "Sensitivity"]
+    try:
+        yml = Path(summary_md).with_name("experiments.yaml")
+        runs = {urllib.parse.unquote(str(x.get("runlog", "")).rsplit("/tree/", 1)[-1]): x
+                for x in (yaml.safe_load(yml.read_text()) if yml.exists() else []) if isinstance(x, dict)}
+        for e in index:
+            x = runs.get(e["label"]) or {}
+            if x.get("type"):
+                e["group"] = x["type"]
+            if x.get("deleted"):
+                e["label"] += " (output deleted)"
+        index.sort(key=lambda e: order.index(e["group"]) if e["group"] in order else len(order))  # stable: keeps table order
+    except Exception as err:
+        print(f"::warning::Config Diff: experiments not grouped by type: {err!r}")
     (out / "index.json").write_text(json.dumps(index, indent=1))
     print(f"Config Diff: {len(index)} experiments")
 
@@ -1344,7 +1393,7 @@ def _snapshot(path: Path) -> dict:
         return {}
 
 
-def experiment_pages(e: str, entry, notebooks: list, docs: Path, known: dict) -> tuple:
+def experiment_pages(e: str, entry, notebooks: list, docs: Path, tags) -> tuple:
     """Write one experiment's notebook, failure and status pages; return (its menu entry, its table row)."""
     src, pages, ok = CONTENT / e, [], []
     errors, log = src / "mkmd" / "mkfigs_errors.log", src / "mkmd" / "mkfigs_run.log"
@@ -1420,7 +1469,7 @@ def experiment_pages(e: str, entry, notebooks: list, docs: Path, known: dict) ->
     per_year = f"{cost['ksu_per_year']:,.1f}" if cost else "–"
     return ({e: [f"live/{e}/index.md", *pages]},
             f"| [{e}]({e}/index.md) | {described} | {reached} | {total} | {per_year} | {ran} | {shown or '–'} | {broke or '–'} | "
-            + " | ".join(filter_tags(e, known)) + " |",
+            + " | ".join(tags(e)) + " |",
             latest)
 
 
@@ -1512,6 +1561,18 @@ def main(summary_md: str) -> None:
         known = {x["experiment"]: x for x in yaml.safe_load(yml.read_text()) if isinstance(x, dict) and "experiment" in x}
     except Exception:
         known = {}
+    # The OM3 Monitor's filters are the Experiments page's own (copied with its filter bar), so a filter added there
+    # appears here too. A run's values come from its row on that page; for a run not listed there, resolution, forcing
+    # and components are read from experiments.yaml or its name (filter_tags), and any other filter is left blank.
+    bar, cols, page_values = page_filters(summary)
+    if not bar:  # an Experiments page without a filter bar: our own, for these three
+        cols = ["Resolution", "Forcing", "Components"]
+
+    def tags(e: str) -> list:
+        if e in page_values:
+            return [page_values[e].get(c, "") for c in cols]
+        guess = dict(zip(["Resolution", "Forcing", "Components"], filter_tags(e, known)))
+        return [guess.get(c, "") for c in cols]
     listed = []  # (latest payu record time, menu entry, table row) per experiment
     for entry in cfg["experiments"]:
         path = entry["archive"] if isinstance(entry, dict) else entry
@@ -1521,7 +1582,7 @@ def main(summary_md: str) -> None:
             listed.append((-1, None, f"| `{path}` | | ⚠️ not monitored: list the folder this `archive` link points to | | | | |"))
             continue
         try:
-            nav, row, latest = experiment_pages(e, entry, notebooks, docs, known)
+            nav, row, latest = experiment_pages(e, entry, notebooks, docs, tags)
         except Exception as err:  # one bad experiment must not take the whole site down
             print(f"::error::{e}: its pages could not be built: {err!r}")
             traceback.print_exc()
@@ -1560,10 +1621,12 @@ def main(summary_md: str) -> None:
         "Please report anything wrong or unclear: see [Contributing and feedback](../contributing.md).\n\n"
         "Cost figures include only successful runs with both PBS logs and archived outputs. Failed runs and runs with "
         "missing records are excluded.\n\n"
-        + filter_bar([filter_tags(n, known) for n in names if n != "archive"]) + '\n<div class="exp-table" markdown>\n\n'
+        + (add_options(bar, cols, [tags(n) for n in names if n != "archive"]) if bar
+           else filter_bar([filter_tags(n, known) for n in names if n != "archive"]))
+        + '\n<div class="exp-table" markdown>\n\n'
         "| Experiment | Description | Latest submission (model date reached)<br>last payu record ▾ | Successful-run cost (kSU) "
-        "| kSU/year | Notebooks last run | Notebooks shown "
-        "| Failed | Resolution | Forcing | Components |\n|---|---|---|---|---|---|---|---|---|---|---|\n"
+        "| kSU/year | Notebooks last run | Notebooks shown | Failed | " + " | ".join(cols) + " |\n"
+        + "|---" * (8 + len(cols)) + "|\n"
         + "\n".join(rows) + "\n\n</div>\n" + plot + "\n" + help_text)
 
     if os.environ.get("GITHUB_STEP_SUMMARY"):  # shown at the top of the workflow run's page
