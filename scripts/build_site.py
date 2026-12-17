@@ -10,6 +10,7 @@ import traceback
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
+import html
 from html import escape
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -1073,7 +1074,11 @@ def experiments_md(summary_md: str) -> str:
     tables are filled from experiments.yaml (fetched next to it). A page without a template (no experiments.yaml) is kept as it is."""
     text, data = Path(summary_md).read_text(), Path(summary_md).with_name("experiments.yaml")
     try:
-        return jinja2.Template(text).render(experiments=yaml.safe_load(data.read_text()) if data.exists() else [])
+        md = jinja2.Template(text).render(experiments=yaml.safe_load(data.read_text()) if data.exists() else [])
+        # The template's whitespace control ({%- -%}) runs the filter bar on from the paragraph before it, and the table's
+        # <div markdown> on from the bar's </div>. Markdown only reads HTML blocks (and md_in_html) that start a block, so
+        # start each on its own line; otherwise the bar ends up inside a <p> and the table's div is left as raw text.
+        return re.sub(r'\s*(<div class="exp-(?:filter|table)")', r"\n\n\1", md)
     except Exception as err:  # e.g. the page now uses something only mkdocs-macros has: send readers to the page itself
         print(f"::error::could not render access-om3-configs' Experiments.md: {err!r}")
         return (f"\n# ACCESS-OM3 Experiments\n\n⚠️ This copy of the Experiments table could not be built. "
@@ -1128,13 +1133,32 @@ def page_filters(summary: str) -> tuple:
 
 
 def add_options(bar: str, cols: list, tags: list) -> str:
-    """The filter bar, with each dropdown also offering the values the OM3 Monitor's runs have that the page's don't."""
+    """The filter bar, with each dropdown also offering the values the OM3 Monitor's runs have that the page's don't
+    (sizes such as "4 km" kept in numeric order)."""
     for i, col in enumerate(cols):
         m = re.search(r'<select[^>]*data-filter="' + re.escape(col) + r'"[^>]*>(.*?)</select>', bar, re.S)
         if m:
-            extra = sorted({t[i] for t in tags if t[i]} - set(re.findall(r"<option>([^<]*)</option>", m[1])))
-            bar = bar[:m.end(1)] + "".join(f"<option>{escape(v)}</option>" for v in extra) + bar[m.end(1):]
+            opts = [html.unescape(o) for o in re.findall(r"<option>([^<]*)</option>", m[1])]
+            extra = sorted({t[i] for t in tags if t[i]} - set(opts))
+            if not extra:
+                continue
+            opts += extra
+            if all(re.fullmatch(r"\d+ km", o) for o in opts):
+                opts.sort(key=lambda o: int(o.split()[0]))
+            inner = re.sub(r"<option>[^<]*</option>", "", m[1]) + "".join(f"<option>{escape(v)}</option>" for v in opts)
+            bar = bar[:m.start(1)] + inner + bar[m.end(1):]
     return bar
+
+
+def drop_tick_filters(bar: str, cols: list) -> tuple:
+    """The filter bar and its columns without the tick-box filters (e.g. Type): those classify only the runs on the
+    Experiments page, so on the OM3 Monitor they would hide every run that isn't there. Show deleted is kept."""
+    for col in set(re.findall(r'<input[^>]*type="checkbox"[^>]*data-filter="([^"]+)"', bar)):
+        name = re.escape(col)
+        bar = re.sub(r'<span[^>]*>(?:(?!</span>).)*data-filter="' + name + r'"(?:(?!</span>).)*</span>\n?', "", bar, flags=re.S)
+        bar = re.sub(r'<label>\s*<input[^>]*type="checkbox"[^>]*data-filter="' + name + r'"[^>]*>[^<]*</label>\n?', "", bar)
+        cols = [c for c in cols if c != col]
+    return bar, cols
 
 
 def write_config_diff_data(summary_md: str, out: Path) -> None:
@@ -1468,8 +1492,8 @@ def experiment_pages(e: str, entry, notebooks: list, docs: Path, tags) -> tuple:
     total = f"{cost['total_ksu']:,.0f}" if cost else "–"
     per_year = f"{cost['ksu_per_year']:,.1f}" if cost else "–"
     return ({e: [f"live/{e}/index.md", *pages]},
-            f"| [{e}]({e}/index.md) | {described} | {reached} | {total} | {per_year} | {ran} | {shown or '–'} | {broke or '–'} | "
-            + " | ".join(tags(e)) + " |",
+            f"| [{e}]({e}/index.md) | {described} | {reached} | {total} | {per_year} | {ran} | {shown or '–'} | {broke or '–'} |"
+            + "".join(f" {t} |" for t in tags(e)),
             latest)
 
 
@@ -1567,6 +1591,11 @@ def main(summary_md: str) -> None:
     bar, cols, page_values = page_filters(summary)
     if not bar:  # an Experiments page without a filter bar: our own, for these three
         cols = ["Resolution", "Forcing", "Components"]
+    if not (docs / "js" / "experiments-table.js").exists():
+        # access-om3-configs has no filter script (its page from before ACCESS-NRI/access-om3-configs#1923): a filter bar
+        # would do nothing and its columns would show, so the OM3 Monitor has neither
+        bar, cols = "", []
+    bar, cols = drop_tick_filters(bar, cols)
 
     def tags(e: str) -> list:
         if e in page_values:
@@ -1622,10 +1651,10 @@ def main(summary_md: str) -> None:
         "Cost figures include only successful runs with both PBS logs and archived outputs. Failed runs and runs with "
         "missing records are excluded.\n\n"
         + (add_options(bar, cols, [tags(n) for n in names if n != "archive"]) if bar
-           else filter_bar([filter_tags(n, known) for n in names if n != "archive"]))
+           else filter_bar([filter_tags(n, known) for n in names if n != "archive"]) if cols else "")
         + '\n<div class="exp-table" markdown>\n\n'
         "| Experiment | Description | Latest submission (model date reached)<br>last payu record ▾ | Successful-run cost (kSU) "
-        "| kSU/year | Notebooks last run | Notebooks shown | Failed | " + " | ".join(cols) + " |\n"
+        "| kSU/year | Notebooks last run | Notebooks shown | Failed |" + "".join(f" {c} |" for c in cols) + "\n"
         + "|---" * (8 + len(cols)) + "|\n"
         + "\n".join(rows) + "\n\n</div>\n" + plot + "\n" + help_text)
 
