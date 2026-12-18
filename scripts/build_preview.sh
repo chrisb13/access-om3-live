@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
-# Builds the whole site as a preview: everything except what needs the nightly Gadi run, so the OM3 Monitor pages are empty.
+# Builds the whole site as a preview: everything except what needs the nightly Gadi run, so the Monitor omits nightly results.
 # Read the Docs runs this for pull request previews (see .readthedocs.yaml); you can run it too:
 #     pip install -r requirements.txt && bash scripts/build_preview.sh && python3 -m http.server -d build/site
 # Usage: scripts/build_preview.sh [output folder; default build/site]
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# MkDocs interprets relative paths from build/mkdocs.yml. Anchor them at the repository root.
 OUT=${1:-build/site}
+if [[ "$OUT" != /* ]]; then
+  OUT="$PWD/$OUT"
+fi
+# MkDocs cleans its destination. Avoid cleaning an existing source directory such as scripts/.
+if [[ -d "$OUT" && ! -f "$OUT/search/search_index.json" && -n "$(ls -A "$OUT")" ]]; then
+  echo "Choose an empty output directory or a previous preview" >&2
+  exit 1
+fi
 PY=python; command -v python >/dev/null || PY=python3
 
 # the Experiments page of access-om3-configs (a template filled from experiments.yaml, with its filter script and styles),
