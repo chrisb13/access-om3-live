@@ -22,7 +22,7 @@
 experiments:
   - archive: /scratch/oz91/cy8964/access-om3/archive/dev-MC_panan4km_jra_iaf+isf
     run_dir: /home/156/cy8964/mom6-control/dev-MC_panan4km_jra_iaf+isf
-    description: cy8964's pan-Antarctic 4 km JRA IAF with ice-shelf cavities
+    description: Claire's pan-Antarctic 4 km JRA IAF with ice-shelf cavities (DT 200, DT_THERM 400, ndtd 3)
   - archive: /scratch/oz91/akm157/access-om3/archive/dev-MC_panan4km_jra_iaf+isf_new_bathy
     run_dir: /home/157/akm157/access-om3/dev-MC_panan4km_jra_iaf+isf_new_bathy
     description: Adele's pan-Antarctic 4 km JRA IAF with ice-shelf cavities, new bathymetry (DT 450, DT_THERM 900, ndtd 3)
