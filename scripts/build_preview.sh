@@ -8,8 +8,14 @@ cd "$(dirname "$0")/.."
 OUT=${1:-build/site}
 PY=python; command -v python >/dev/null || PY=python3
 
-# the Experiments page of access-om3-configs, which the Evaluation Summary and the Config Diff page are built from
-curl -fsSL -o Experiments.md https://raw.githubusercontent.com/ACCESS-NRI/access-om3-configs/main/documentation/docs/pages/Experiments.md
+# the Experiments page of access-om3-configs (a template filled from experiments.yaml, with its filter script and styles),
+# which the Evaluation Summary, the OM3 Monitor's filters and the Config Diff page are built from. CONFIGS_REF picks another
+# branch or pull request (e.g. refs/pull/1923/head). Only Experiments.md is required, so older versions of the page still build.
+C=https://raw.githubusercontent.com/ACCESS-NRI/access-om3-configs/${CONFIGS_REF:-main}/documentation/docs
+curl -fsSL -o Experiments.md "$C/pages/Experiments.md"
+for f in pages/experiments.yaml js/experiments-table.js css/experiments.css; do
+  curl -fsSL -o "${f#*/}" "$C/$f" || { echo "no $f in access-om3-configs (${CONFIGS_REF:-main})"; rm -f "${f#*/}"; }
+done
 # the theme comes from access-om3-paper-1 (only the folders the site needs)
 rm -rf theme
 git clone -q --depth 1 --filter=blob:none --sparse https://github.com/ACCESS-Community-Hub/access-om3-paper-1.git theme

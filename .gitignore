@@ -5,6 +5,9 @@ content/
 theme/
 build/
 Experiments.md
+experiments.yaml
+experiments-table.js
+experiments.css
 config.sh
 status/
 access-om3-configs.git/

@@ -1,4 +1,5 @@
-"""Assemble build/ (docs tree + nav) from Gadi outputs in content/, theme/, pages/ and Experiments.md."""
+"""Assemble build/ (docs tree + nav) from Gadi outputs in content/, theme/, pages/ and Experiments.md (with experiments.yaml
+beside it, as fetched from access-om3-configs)."""
 import os
 import re
 import shutil
@@ -9,6 +10,7 @@ import traceback
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
+import html
 from html import escape
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -17,6 +19,7 @@ import json
 
 from urllib.parse import quote, urlencode
 
+import jinja2
 import markdown
 import yaml
 
@@ -1066,6 +1069,98 @@ def settings_fragment(exp: dict) -> str:
                                          "tables", "md_in_html", "attr_list"]).convert(md)
 
 
+def experiments_md(summary_md: str) -> str:
+    """access-om3-configs' Experiments.md, rendered as its mkdocs-macros plugin does: the page is a Jinja template whose
+    tables are filled from experiments.yaml (fetched next to it). A page without a template (no experiments.yaml) is kept as it is."""
+    text, data = Path(summary_md).read_text(), Path(summary_md).with_name("experiments.yaml")
+    try:
+        md = jinja2.Template(text).render(experiments=yaml.safe_load(data.read_text()) if data.exists() else [])
+        # The template's whitespace control ({%- -%}) runs the filter bar on from the paragraph before it, and the table's
+        # <div markdown> on from the bar's </div>. Markdown only reads HTML blocks (and md_in_html) that start a block, so
+        # start each on its own line; otherwise the bar ends up inside a <p> and the table's div is left as raw text.
+        return re.sub(r'\s*(<div class="exp-(?:filter|table)")', r"\n\n\1", md)
+    except Exception as err:  # e.g. the page now uses something only mkdocs-macros has: send readers to the page itself
+        print(f"::error::could not render access-om3-configs' Experiments.md: {err!r}")
+        return (f"\n# ACCESS-OM3 Experiments\n\n⚠️ This copy of the Experiments table could not be built. "
+                f"See the [Experiments]({CONFIGS_SITE}Experiments/) page of the access-om3-configs documentation.\n")
+
+
+def filter_tags(e: str, known: dict) -> tuple:
+    """(nominal resolution, forcing, components) of a run for the Experiments filter bar, written as experiments.yaml writes them:
+    from its entry there if it has one, else read from its name (e.g. MC_25km_jra_iaf+wombatlite-... -> 25 km, JRA-IAF,
+    MOM6 + CICE + WOMBATLite; MCW adds WW3). Blank where the name doesn't say."""
+    x = known.get(e) or {}
+    if x.get("nominal_resolution") and x.get("forcing") and isinstance(x.get("components"), list):
+        return x["nominal_resolution"], x["forcing"], " + ".join(x["components"])
+    s = e.lower()
+    res, forcing, mc = re.search(r"(\d+)km", s), re.search(r"(jra|era)5?_(iaf|ryf)", s), re.search(r"(?:^|[^a-z])mc(w?)[_-]", s)
+    comps = (["MOM6", "CICE"] + (["WW3"] if mc[1] else []) if mc else []) + (["WOMBATLite"] if "wombat" in s else [])
+    return (f"{int(res[1])} km" if res else "", f"{forcing[1].upper()}-{forcing[2].upper()}" if forcing else "", " + ".join(comps))
+
+
+def filter_bar(tags: list) -> str:
+    """The filter bar of access-om3-configs' Experiments page (driven by its js/experiments-table.js), offering what the runs have."""
+    def select(name, values):
+        return (f'<label>{name} <select autocomplete="off" data-filter="{name}"><option value="">Any</option>'
+                + "".join(f"<option>{escape(v)}</option>" for v in values if v) + "</select></label>")
+    res, forcing, comps = (sorted(set(t[i] for t in tags)) for i in range(3))
+    return ('<div class="exp-filter">\n<label>Search <input type="search" autocomplete="off" data-filter="search" '
+            'placeholder="name, description..."></label>\n' + select("Components", comps) + "\n"
+            + select("Resolution", sorted(res, key=lambda r: int(r.split()[0]) if r else 0)) + "\n" + select("Forcing", forcing) + "\n</div>\n")
+
+
+def page_filters(summary: str) -> tuple:
+    """From the rendered Experiments page: its filter bar (HTML), the columns its controls filter (data-filter, data-show)
+    and, for each experiment in its table, those columns' values; so the OM3 Monitor offers the same filters, whatever
+    they are. ("", [], {}) if the page has no filter bar."""
+    bar = re.search(r'<div class="exp-filter">.*?</div>', summary, re.S)
+    if not bar:
+        return "", [], {}
+    cols = [c for c in dict.fromkeys(re.findall(r'data-(?:filter|show)="([^"]+)"', bar[0])) if c != "search"]
+    values, lines = {}, summary.splitlines()
+    for i, line in enumerate(lines):
+        if not line.startswith("| Experiment |"):
+            continue
+        heads = [h.strip() for h in line.strip()[1:-1].split("|")]
+        for row in lines[i + 2:]:
+            if not row.startswith("|"):
+                break
+            cells = [c.strip() for c in row.strip()[1:-1].split("|")]
+            name = re.search(r"\[([^\]]+)\]", cells[0])
+            if name and len(cells) == len(heads):  # a row with a "|" in its text is skipped
+                values[name[1]] = {h: cells[heads.index(h)] for h in cols if h in heads}
+    return bar[0], cols, values
+
+
+def add_options(bar: str, cols: list, tags: list) -> str:
+    """The filter bar, with each dropdown also offering the values the OM3 Monitor's runs have that the page's don't
+    (sizes such as "4 km" kept in numeric order)."""
+    for i, col in enumerate(cols):
+        m = re.search(r'<select[^>]*data-filter="' + re.escape(col) + r'"[^>]*>(.*?)</select>', bar, re.S)
+        if m:
+            opts = [html.unescape(o) for o in re.findall(r"<option>([^<]*)</option>", m[1])]
+            extra = sorted({t[i] for t in tags if t[i]} - set(opts))
+            if not extra:
+                continue
+            opts += extra
+            if all(re.fullmatch(r"\d+ km", o) for o in opts):
+                opts.sort(key=lambda o: int(o.split()[0]))
+            inner = re.sub(r"<option>[^<]*</option>", "", m[1]) + "".join(f"<option>{escape(v)}</option>" for v in opts)
+            bar = bar[:m.start(1)] + inner + bar[m.end(1):]
+    return bar
+
+
+def drop_tick_boxes(bar: str, cols: list) -> tuple:
+    """The filter bar and its columns without its tick boxes (Type, Show deleted): those describe the runs on the
+    Experiments page (their type, whether their output was deleted), not the runs the OM3 Monitor follows."""
+    for col in set(re.findall(r'<input[^>]*type="checkbox"[^>]*data-(?:filter|show)="([^"]+)"', bar)):
+        attr = r'data-(?:filter|show)="' + re.escape(col) + '"'
+        bar = re.sub(r'<span[^>]*>(?:(?!</span>).)*' + attr + r'(?:(?!</span>).)*</span>\n?', "", bar, flags=re.S)
+        bar = re.sub(r'<label>\s*<input[^>]*type="checkbox"[^>]*' + attr + r'[^>]*>[^<]*</label>\n?', "", bar)
+        cols = [c for c in cols if c != col]
+    return bar, cols
+
+
 def write_config_diff_data(summary_md: str, out: Path) -> None:
     """For the Config Diff page: index.json, and per experiment <slug>.json (its parameters) and <slug>.html (its
     settings history). If the data can't be read, the page is left with an empty list and the site still builds."""
@@ -1073,13 +1168,29 @@ def write_config_diff_data(summary_md: str, out: Path) -> None:
     index = []
     try:
         with tempfile.TemporaryDirectory() as work:
-            for x in config_diff_data.collect(Path(summary_md).read_text(), Path(work)):
+            for x in config_diff_data.collect(experiments_md(summary_md), Path(work)):
                 (out / f"{x['slug']}.json").write_text(json.dumps(x["params"], separators=(",", ":")))
                 (out / f"{x['slug']}.html").write_text(settings_fragment(x))
                 index.append({"slug": x["slug"], "label": x["branch"], "group": x["group"], "sha": x["sha"]})
     except Exception as err:
         print(f"::error::the Config Diff page has no data: {err!r}")
         traceback.print_exc()
+    # Group the experiments by their type in experiments.yaml (Release, Dev, Sensitivity, in that order), and mark those
+    # whose output has been deleted; an experiment that isn't there keeps the heading it is listed under.
+    order = ["Release", "Dev", "Sensitivity"]
+    try:
+        yml = Path(summary_md).with_name("experiments.yaml")
+        runs = {urllib.parse.unquote(str(x.get("runlog", "")).rsplit("/tree/", 1)[-1]): x
+                for x in (yaml.safe_load(yml.read_text()) if yml.exists() else []) if isinstance(x, dict)}
+        for e in index:
+            x = runs.get(e["label"]) or {}
+            if x.get("type"):
+                e["group"] = x["type"]
+            if x.get("deleted"):
+                e["label"] += " (output deleted)"
+        index.sort(key=lambda e: order.index(e["group"]) if e["group"] in order else len(order))  # stable: keeps table order
+    except Exception as err:
+        print(f"::warning::Config Diff: experiments not grouped by type: {err!r}")
     (out / "index.json").write_text(json.dumps(index, indent=1))
     print(f"Config Diff: {len(index)} experiments")
 
@@ -1306,7 +1417,7 @@ def _snapshot(path: Path) -> dict:
         return {}
 
 
-def experiment_pages(e: str, entry, notebooks: list, docs: Path) -> tuple:
+def experiment_pages(e: str, entry, notebooks: list, docs: Path, tags) -> tuple:
     """Write one experiment's notebook, failure and status pages; return (its menu entry, its table row)."""
     src, pages, ok = CONTENT / e, [], []
     errors, log = src / "mkmd" / "mkfigs_errors.log", src / "mkmd" / "mkfigs_run.log"
@@ -1381,7 +1492,8 @@ def experiment_pages(e: str, entry, notebooks: list, docs: Path) -> tuple:
     total = f"{cost['total_ksu']:,.0f}" if cost else "–"
     per_year = f"{cost['ksu_per_year']:,.1f}" if cost else "–"
     return ({e: [f"live/{e}/index.md", *pages]},
-            f"| [{e}]({e}/index.md) | {described} | {reached} | {total} | {per_year} | {ran} | {shown or '–'} | {broke or '–'} |",
+            f"| [{e}]({e}/index.md) | {described} | {reached} | {total} | {per_year} | {ran} | {shown or '–'} | {broke or '–'} |"
+            + "".join(f" {t} |" for t in tags(e)),
             latest)
 
 
@@ -1448,6 +1560,10 @@ def main(summary_md: str) -> None:
     (docs / "js").mkdir(exist_ok=True)
     shutil.copy2(ROOT / "pages" / "config_diff.js", docs / "js")
     shutil.copy2(ROOT / "pages" / "config-diff.md", docs)
+    # Filter bar and sorting for the Experiments tables (Evaluation Summary and OM3 Monitor): access-om3-configs' own files
+    for name, sub in (("experiments-table.js", "js"), ("experiments.css", "css")):
+        if (Path(summary_md).with_name(name)).exists():
+            shutil.copy2(Path(summary_md).with_name(name), docs / sub)
     write_config_diff_data(summary_md, docs / "assets" / "config_diff")
 
     contributing = (ROOT / "pages" / "contributing.md").read_text()
@@ -1456,7 +1572,7 @@ def main(summary_md: str) -> None:
     (docs / "index.md").write_text(home.replace("{repo}", REPO).replace("{notebooks}", ", ".join(cfg["notebooks"])))
     # Evaluation Summary: access-om3-configs' Experiments.md, with site-relative links sent back there,
     # and a note under its heading on how to use it.
-    summary = Path(summary_md).read_text().replace("](/", f"]({CONFIGS_SITE}")
+    summary = ("\n" + experiments_md(summary_md)).replace("](/", f"]({CONFIGS_SITE}")
     (docs / "evaluation-summary.md").write_text(summary.replace("\n# ACCESS-OM3 Experiments\n", (
         "\n# ACCESS-OM3 Experiments\n\n!!! tip \"Finding an experiment's evaluation\"\n"
         "    Each row is one experiment. Click **Evaluation** in its row to open the fixed, versioned "
@@ -1464,6 +1580,28 @@ def main(summary_md: str) -> None:
         f"[Experiments]({CONFIGS_SITE}Experiments/) page of the access-om3-configs documentation.\n"), 1))
 
     live_nav, rows = ["live/index.md"], []
+    yml = Path(summary_md).with_name("experiments.yaml")
+    try:  # for filter_tags; if experiments.yaml changes shape, runs are tagged from their names instead
+        known = {x["experiment"]: x for x in yaml.safe_load(yml.read_text()) if isinstance(x, dict) and "experiment" in x}
+    except Exception:
+        known = {}
+    # The OM3 Monitor's filters are the Experiments page's own (copied with its filter bar), so a filter added there
+    # appears here too. A run's values come from its row on that page; for a run not listed there, resolution, forcing
+    # and components are read from experiments.yaml or its name (filter_tags), and any other filter is left blank.
+    bar, cols, page_values = page_filters(summary)
+    if not bar:  # an Experiments page without a filter bar: our own, for these three
+        cols = ["Resolution", "Forcing", "Components"]
+    if not (docs / "js" / "experiments-table.js").exists():
+        # access-om3-configs has no filter script (its page from before ACCESS-NRI/access-om3-configs#1923): a filter bar
+        # would do nothing and its columns would show, so the OM3 Monitor has neither
+        bar, cols = "", []
+    bar, cols = drop_tick_boxes(bar, cols)
+
+    def tags(e: str) -> list:
+        if e in page_values:
+            return [page_values[e].get(c, "") for c in cols]
+        guess = dict(zip(["Resolution", "Forcing", "Components"], filter_tags(e, known)))
+        return [guess.get(c, "") for c in cols]
     listed = []  # (latest payu record time, menu entry, table row) per experiment
     for entry in cfg["experiments"]:
         path = entry["archive"] if isinstance(entry, dict) else entry
@@ -1473,7 +1611,7 @@ def main(summary_md: str) -> None:
             listed.append((-1, None, f"| `{path}` | | ⚠️ not monitored: list the folder this `archive` link points to | | | | |"))
             continue
         try:
-            nav, row, latest = experiment_pages(e, entry, notebooks, docs)
+            nav, row, latest = experiment_pages(e, entry, notebooks, docs, tags)
         except Exception as err:  # one bad experiment must not take the whole site down
             print(f"::error::{e}: its pages could not be built: {err!r}")
             traceback.print_exc()
@@ -1512,10 +1650,13 @@ def main(summary_md: str) -> None:
         "Please report anything wrong or unclear: see [Contributing and feedback](../contributing.md).\n\n"
         "Cost figures include only successful runs with both PBS logs and archived outputs. Failed runs and runs with "
         "missing records are excluded.\n\n"
+        + (add_options(bar, cols, [tags(n) for n in names if n != "archive"]) if bar
+           else filter_bar([filter_tags(n, known) for n in names if n != "archive"]) if cols else "")
+        + '\n<div class="exp-table" markdown>\n\n'
         "| Experiment | Description | Latest submission (model date reached)<br>last payu record ▾ | Successful-run cost (kSU) "
-        "| kSU/year | Notebooks last run | Notebooks shown "
-        "| Failed |\n|---|---|---|---|---|---|---|---|\n"
-        + "\n".join(rows) + "\n" + plot + "\n" + help_text)
+        "| kSU/year | Notebooks last run | Notebooks shown | Failed |" + "".join(f" {c} |" for c in cols) + "\n"
+        + "|---" * (8 + len(cols)) + "|\n"
+        + "\n".join(rows) + "\n\n</div>\n" + plot + "\n" + help_text)
 
     if os.environ.get("GITHUB_STEP_SUMMARY"):  # shown at the top of the workflow run's page
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
