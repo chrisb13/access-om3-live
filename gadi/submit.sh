@@ -26,6 +26,7 @@ note() {   # $1: experiment, $2: what this run did with it; for the workflow log
 [ -d "$PAPER/.git" ] || git clone -q https://github.com/ACCESS-Community-Hub/access-om3-paper-1.git "$PAPER"
 git -C "$PAPER" fetch -q origin "$PAPER_REF"
 git -C "$PAPER" checkout -q --detach FETCH_HEAD
+git -C "$PAPER" submodule -q sync --recursive   # follow .gitmodules if a submodule URL changes
 git -C "$PAPER" submodule -q update --init --recursive
 
 # The PBS job must be able to see each folder it reads: add its /g/data or /scratch project to STORAGE.
