@@ -89,9 +89,8 @@ experiments:
  
   
 # Notebooks run for every experiment, from this access-om3-paper-1 commit (a full hash, so
-# nothing changes until it is updated here): PR #137's head, rebased onto main on 2026-10-17.
-# Once PR #137 is merged, use the merge commit on main.
-paper_ref: f563e4edfeea3c19869abdbfde98d16aa0a50f36
+# nothing changes until it is updated here): main on 2026-12-18 (#211).
+paper_ref: 4ee335edeeece1ac9f8da7e5a8ffa87e23b5bb73
 notebooks:
   - ocean_stats
   - timeseries
