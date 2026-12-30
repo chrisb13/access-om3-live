@@ -44,6 +44,32 @@ bash scripts/build_preview.sh
 python3 -m http.server -d build/site     # then open http://localhost:8000/
 ```
 
+### Preview a change in access-om3-configs
+
+Once this workflow is on the default branch, go to **Actions → Preview build → Run workflow**.
+Choose the Live branch that contains the preview changes. Enter a branch, tag, commit or
+`refs/pull/1923/head` in `configs_ref`. Automatic PR previews and blank inputs use `main`.
+The summary records the requested ref and the exact configs commit used for all four downloads.
+Use that SHA to repeat the test even if the branch moves.
+
+Download and unzip **preview-site**, then run `python3 -m http.server --bind 127.0.0.1` in the
+folder containing `index.html`. Open [Evaluation Summary](http://localhost:8000/evaluation-summary/)
+and [OM3 Monitor](http://localhost:8000/live/). This builds static pages without submitting jobs
+or changing the nightly site or Read the Docs preview.
+
+To run the same check locally after installing the requirements, use a clean checkout.
+The build replaces `build/`, `theme/` and the downloaded catalogue files. Relative output paths
+are resolved from the repository root. Use an empty directory or a previous preview.
+
+```bash
+python3 -m pip install beautifulsoup4
+CONFIGS_REF=699afcb6b9ee233e80cead9d749c9a774d8f9ec3 bash scripts/build_preview.sh
+python3 scripts/check_preview.py
+```
+
+The check supports the older static table. For YAML catalogues it checks the experiment names,
+filter controls and local assets. It does not exercise JavaScript in a browser.
+
 ## Set-up
 
 Repository secrets: `GADI_USER`, `GADI_KEY` (and `GADI_KEY_PASSPHRASE` if the key has one),

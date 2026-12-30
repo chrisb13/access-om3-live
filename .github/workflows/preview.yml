@@ -1,9 +1,16 @@
 name: Preview build
 
-# Builds the site for a pull request (no Gadi needed, so no secrets) and attaches it as an artifact.
+# Build a static preview without Gadi and attach it as an artifact.
 on:
   pull_request:
     paths: [pages/**, scripts/**, mkdocs.yml, requirements.txt, .github/workflows/preview.yml]
+  workflow_dispatch:
+    inputs:
+      configs_ref:
+        description: "access-om3-configs branch, tag, commit or refs/pull/NUMBER/head"
+        required: false
+        default: main
+        type: string
 
 permissions:
   contents: read
@@ -18,24 +25,42 @@ jobs:
         with:
           python-version: '3.12'
 
-      - run: pip install -r requirements.txt
+      - name: Resolve the configs revision once for all preview files
+        env:
+          REQUESTED_REF: ${{ inputs.configs_ref || 'main' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! "$REQUESTED_REF" =~ ^[a-zA-Z0-9_+./-]+$ ]] || ! git check-ref-format "refs/heads/$REQUESTED_REF"; then
+            echo "::error::Invalid access-om3-configs ref"
+            exit 1
+          fi
+          sha=$(gh api "repos/ACCESS-NRI/access-om3-configs/commits/$REQUESTED_REF" --jq .sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "CONFIGS_REF=$sha" >> "$GITHUB_ENV"
+          printf 'access-om3-configs `%s` → `%s`\n\n' "$REQUESTED_REF" "$sha" >> "$GITHUB_STEP_SUMMARY"
+
+      - run: pip install -r requirements.txt beautifulsoup4
 
       - name: Build the site without notebook output
         env:
           SITE_URL: http://localhost:8000/
         run: bash scripts/build_preview.sh
 
+      - name: Check the rendered preview
+        run: python scripts/check_preview.py
+
       - uses: actions/upload-artifact@v7
         with:
           name: preview-site
           path: build/site
+          if-no-files-found: error
 
       - run: |
           {
-            echo "Preview this pull request's site:"
+            echo "Preview this site:"
             echo '```bash'
             echo "gh run download $GITHUB_RUN_ID -R $GITHUB_REPOSITORY -n preview-site -D preview"
-            echo "python3 -m http.server -d preview"
+            echo "python3 -m http.server --bind 127.0.0.1 -d preview"
             echo '```'
-            echo "then open http://localhost:8000/. (OM3 Monitor pages are empty here: they need the nightly Gadi run.)"
+            echo "then open http://localhost:8000/. (OM3 Monitor lists runs without nightly results.)"
           } >> "$GITHUB_STEP_SUMMARY"
