@@ -84,7 +84,6 @@ experiments:
   - archive: /g/data/x77/kc5856/outputs/access-om3/OM3_MC_25km_jra_iaf_cycle2_control-expt-74114deb
     run_dir: /scratch/x77/kc5856/access-om3/archive/OM3_MC_25km_jra_iaf_cycle2_control-expt-74114deb
     description: 25km jra_iaf-test4 cycle 2
-    notebooks: [ocean_stats, timeseries, Timeseries_daily_extreme_from_2D_fields, temp-salt-vs-depth-time, SeaIce_area, MLD]
 
  
   
@@ -96,7 +95,8 @@ notebooks:
   - timeseries
   - Timeseries_daily_extreme_from_2D_fields
   - temp-salt-vs-depth-time
-  - SeaIce_area 
+  - SeaIce_area
+  - Truncation_locations
 
 # PBS settings for the nightly job.
 project: tm70
